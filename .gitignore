@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.pyc
+snapshots/
+.pytest_cache/
+.sitesnap-tmp/

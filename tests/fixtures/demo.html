@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Демонстрационная страница для проверки SiteSnap: динамика, формы, карточки и геометрия.">
+  <link rel="canonical" href="http://127.0.0.1:8765/demo.html">
+  <title>Demo Store — тестовая страница</title>
+  <style>
+    :root { --ink:#18212b; --muted:#627080; --accent:#0b6bcb; --line:#dce5ef; }
+    * { box-sizing:border-box; }
+    body { margin:0; font:16px/1.55 system-ui,Segoe UI,sans-serif; color:var(--ink); background:#f6f9fc; }
+    header { position:sticky; top:0; z-index:20; background:#fff; border-bottom:1px solid var(--line); }
+    .bar { max-width:1120px; margin:auto; display:flex; align-items:center; gap:24px; padding:12px 24px; }
+    .brand { display:flex; align-items:center; gap:10px; font-weight:800; text-decoration:none; color:var(--ink); }
+    .brand img { width:36px; height:36px; }
+    nav ul { display:flex; gap:18px; list-style:none; margin:0; padding:0; }
+    nav a { color:var(--muted); text-decoration:none; }
+    nav a:hover { color:var(--accent); }
+    main { max-width:1120px; margin:auto; padding:36px 24px 80px; }
+    .hero { display:grid; grid-template-columns:1.2fr .8fr; gap:32px; align-items:center; padding:28px; background:#fff; border:1px solid var(--line); border-radius:18px; }
+    h1 { font-size:44px; line-height:1.1; margin:0 0 16px; }
+    .lead { font-size:19px; color:var(--muted); margin:0 0 24px; }
+    .hero img { width:100%; max-height:240px; object-fit:contain; }
+    .button, button { display:inline-block; border:0; border-radius:10px; background:var(--accent); color:#fff; padding:12px 18px; font:inherit; font-weight:700; cursor:pointer; text-decoration:none; }
+    .button.secondary { background:#e8f1fb; color:var(--accent); }
+    section { margin-top:40px; }
+    h2 { font-size:28px; margin:0 0 18px; }
+    .cards { display:grid; grid-template-columns:repeat(3,1fr); gap:18px; }
+    .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:18px; }
+    .card h3 { margin:0 0 8px; }
+    .card p { color:var(--muted); margin:0 0 14px; }
+    form { display:flex; flex-wrap:wrap; gap:12px; align-items:end; background:#fff; border:1px solid var(--line); border-radius:14px; padding:18px; }
+    form.contact { display:grid; grid-template-columns:1fr 1fr; align-items:start; }
+    form.contact .full { grid-column:1 / -1; }
+    label { display:grid; gap:6px; font-weight:600; font-size:14px; }
+    input, select, textarea { font:inherit; padding:10px 12px; border:1px solid #b9c7d6; border-radius:8px; background:#fff; }
+    textarea { min-height:100px; }
+    table { width:100%; border-collapse:collapse; background:#fff; }
+    th, td { border:1px solid var(--line); padding:10px; text-align:left; }
+    footer { background:#111a24; color:#c6d2de; padding:28px 24px; }
+    .footer-inner { max-width:1120px; margin:auto; display:flex; justify-content:space-between; gap:24px; }
+    footer a { color:#c6d2de; }
+    .cookie { position:fixed; left:24px; right:24px; bottom:24px; z-index:40; background:#fff; border:1px solid var(--line); border-radius:14px; padding:16px 20px; display:flex; align-items:center; justify-content:space-between; gap:20px; box-shadow:0 12px 40px rgba(20,40,70,.18); }
+    .cookie p { margin:0; }
+    .visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
+    @media (max-width:800px) { .hero, .cards, form.contact { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <a class="brand" href="/"><img src="logo.svg" alt="Demo Store logo"> Demo Store</a>
+      <nav aria-label="Основное меню">
+        <ul>
+          <li><a href="#catalog">Каталог</a></li>
+          <li><a href="#features">Возможности</a></li>
+          <li><a href="#contact">Контакты</a></li>
+          <li><a href="#lazy">Новинки</a></li>
+        </ul>
+      </nav>
+      <form role="search" action="/search" method="get">
+        <label class="visually-hidden" for="q">Поиск</label>
+        <input id="q" name="q" type="search" placeholder="Поиск по сайту">
+        <button type="submit">Найти</button>
+      </form>
+      <a class="button secondary" href="#contact">Связаться</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div>
+        <p>Новая коллекция · 2026</p>
+        <h1>Техника для цифрового рабочего места</h1>
+        <p class="lead">Демонстрационная страница с динамически подгружаемым блоком, формами и повторяющимися карточками. Она проверяет извлечение текста, кнопок, ссылок, координат и смысловое сжатие.</p>
+        <a class="button" href="#catalog">Смотреть каталог</a>
+        <button type="button" class="secondary" onclick="document.getElementById('details').hidden=false">Показать детали</button>
+        <p id="details" hidden>Скрытый блок, который появляется после нажатия. Он не должен попадать в исходный снимок.</p>
+      </div>
+      <div>
+        <img src="logo.svg" alt="Иллюстрация Demo Store">
+      </div>
+    </section>
+
+    <section id="catalog">
+      <h2>Каталог</h2>
+      <div class="cards">
+        <article class="card">
+          <h3>Клавиатура Nova</h3>
+          <p>Механическая клавиатура с подсветкой и тихими переключателями.</p>
+          <p><strong>7 990 ₽</strong></p>
+          <button type="button">В корзину</button>
+        </article>
+        <article class="card">
+          <h3>Мышь Orbit</h3>
+          <p>Эргономичная мышь для ежедневной работы.</p>
+          <p><strong>3 490 ₽</strong></p>
+          <button type="button">В корзину</button>
+        </article>
+        <article class="card">
+          <h3>Монитор View</h3>
+          <p>27-дюймовый монитор с матрицей IPS и регулировкой высоты.</p>
+          <p><strong>32 900 ₽</strong></p>
+          <button type="button">В корзину</button>
+        </article>
+      </div>
+    </section>
+
+    <section id="features">
+      <h2>Возможности</h2>
+      <p>Доставка по всей стране, гарантия два года и поддержка в рабочие часы.</p>
+      <p>Доставка по всей стране, гарантия два года и поддержка в рабочие часы.</p>
+      <ul>
+        <li>Бесплатная доставка от 5 000 ₽.</li>
+        <li>Возврат в течение 30 дней.</li>
+        <li>Оплата картой или при получении.</li>
+      </ul>
+      <div role="heading" aria-level="3">Условия покупки</div>
+      <table>
+        <caption>Сравнение условий</caption>
+        <thead><tr><th>Условие</th><th>Стандарт</th><th>Премиум</th></tr></thead>
+        <tbody>
+          <tr><td>Доставка</td><td>2–3 дня</td><td>1 день</td></tr>
+          <tr><td>Гарантия</td><td>2 года</td><td>3 года</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="contact">
+      <h2>Связаться с нами</h2>
+      <form class="contact" action="/contact" method="post">
+        <label>Имя <input name="name" type="text" placeholder="Как к вам обращаться" required></label>
+        <label>Email <input name="email" type="email" placeholder="you@example.com" required></label>
+        <label class="full">Сообщение <textarea name="message" placeholder="Ваш вопрос"></textarea></label>
+        <label>Тема
+          <select name="topic">
+            <option value="order">Заказ</option>
+            <option value="delivery">Доставка</option>
+            <option value="other">Другое</option>
+          </select>
+        </label>
+        <button type="submit">Отправить</button>
+      </form>
+    </section>
+
+    <div id="lazy-slot"></div>
+  </main>
+
+  <footer>
+    <div class="footer-inner">
+      <div>
+        <strong>Demo Store</strong>
+        <p>© 2026 Demo Store. Все права защищены.</p>
+      </div>
+      <div>
+        <a href="/about">О компании</a> ·
+        <a href="/delivery">Доставка</a> ·
+        <a href="/privacy">Политика конфиденциальности</a>
+      </div>
+      <div>
+        <a href="https://t.me/example">Telegram</a> ·
+        <a href="https://vk.com/example">ВКонтакте</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="cookie" role="dialog" aria-label="Cookie">
+    <p>Мы используем файлы cookie, чтобы улучшить работу сайта.</p>
+    <button type="button">Принять</button>
+  </div>
+
+  <div id="hidden-menu" style="display:none">
+    <a href="/hidden">Скрытая ссылка</a>
+  </div>
+
+  <script>
+    setTimeout(function () {
+      var marker = document.createElement('p');
+      marker.id = 'dynamic-marker';
+      marker.textContent = 'Динамический блок, добавленный через JavaScript после загрузки.';
+      var slot = document.getElementById('lazy-slot');
+      if (slot) slot.appendChild(marker);
+    }, 150);
+
+    var loaded = false;
+    window.addEventListener('scroll', function () {
+      if (loaded || window.scrollY < 200) return;
+      loaded = true;
+      setTimeout(function () {
+        var section = document.createElement('section');
+        section.id = 'lazy';
+        section.innerHTML = '<h2>Новинки</h2><p>Этот раздел подгружен при прокрутке. Он подтверждает, что автоскролл работает.</p><a class="button" href="#catalog">Вернуться в каталог</a>';
+        var slot = document.getElementById('lazy-slot');
+        if (slot) slot.appendChild(section);
+      }, 120);
+    });
+  </script>
+</body>
+</html>
