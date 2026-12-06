@@ -6,6 +6,7 @@ from sitesnap.analyzer import (
     build_forms,
     build_headings,
     build_sections,
+    build_tables,
     normalize_elements,
     parse_static_html,
 )
@@ -127,6 +128,47 @@ class StructureTests(unittest.TestCase):
         headings = build_headings(elements)
         self.assertEqual(headings[0]["level"], 3)
         self.assertEqual(headings[0]["text"], "Роль-заголовок")
+
+    def test_table_and_navbox_records(self) -> None:
+        tables = build_tables([
+            {
+                "id": "e10",
+                "index": 1,
+                "kind": "data",
+                "caption": "Сравнение",
+                "headers": ["A", "B"],
+                "rows": [["1", "2"]],
+                "row_count": 2,
+                "column_count": 2,
+                "text": "1 | 2",
+                "visible": True,
+                "box": {"x": 1, "y": 2, "width": 100, "height": 50},
+            },
+            {
+                "id": None,
+                "index": 2,
+                "kind": "nav",
+                "headers": [],
+                "rows": [],
+                "row_count": 0,
+                "column_count": 0,
+                "text": "Python",
+                "visible": False,
+            },
+        ])
+        self.assertEqual(tables[0]["kind"], "data")
+        self.assertEqual(tables[1]["kind"], "nav")
+        self.assertFalse(tables[1]["is_data"])
+        self.assertEqual(tables[0]["headers"], ["A", "B"])
+
+    def test_empty_form_is_filtered(self) -> None:
+        elements = normalize_elements([
+            _raw("e1", "form"),
+            _raw("e2", "button", label="Кнопка", parent_id="e1", form_id="e1"),
+        ])
+        self.assertEqual(len(build_forms(elements)["forms"]), 1)
+        empty = normalize_elements([_raw("e3", "form")])
+        self.assertEqual(build_forms(empty)["forms"], [])
 
 
 if __name__ == "__main__":

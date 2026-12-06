@@ -44,7 +44,6 @@ SECONDARY_SECTION_RE = re.compile(
     re.I,
 )
 DOCS_RE = re.compile(r"(документац|documentation|api reference|руководств|developer|docs\b)", re.I)
-AUTH_RE = re.compile(r"(войти|вход|login|sign in|регистрац|sign up|password|пароль)", re.I)
 
 
 def _label(element: dict[str, Any]) -> str:
@@ -59,8 +58,16 @@ def _region(element: dict[str, Any]) -> str:
     return clean_text(element.get("region")).lower() or "body"
 
 
+def _is_above_document(element: dict[str, Any]) -> bool:
+    box = element.get("box") or {}
+    return (
+        as_float(box.get("y")) + as_float(box.get("height")) <= 0
+        or as_float(box.get("x")) + as_float(box.get("width")) <= 0
+    )
+
+
 def _is_visible(element: dict[str, Any]) -> bool:
-    return bool(element.get("visible", True)) and box_area(element.get("box")) > 0
+    return bool(element.get("visible", True)) and box_area(element.get("box")) > 0 and not _is_above_document(element)
 
 
 def _union_box(items: Iterable[dict[str, Any]]) -> dict[str, float] | None:
@@ -110,7 +117,6 @@ def _guess_page_type(payload: dict[str, Any]) -> str:
     )
     combined = f"{title} {description} {labels}"[:6000]
     fields = [element for element in elements if element.get("category") == "field"]
-    input_types = {clean_text(field.get("input_type") or field.get("type")).lower() for field in fields}
     links = [element for element in elements if element.get("category") == "link"]
     buttons = [element for element in elements if element.get("category") == "button"]
     action_text = " ".join(
@@ -119,10 +125,42 @@ def _guess_page_type(payload: dict[str, Any]) -> str:
     )
     heading_text = " ".join(clean_text(heading.get("text")) for heading in headings[:3])
     title_head = f"{title} {description} {heading_text}"
-    long_text_chars = sum(
+    h1_count = sum(1 for heading in headings if as_int(heading.get("level")) == 1)
+    h2_count = sum(1 for heading in headings if as_int(heading.get("level")) == 2)
+    article_tag = any(clean_text(element.get("tag")).lower() == "article" for element in elements)
+    schema_types = " ".join(
+        clean_text(item.get("type")).lower()
+        for item in payload.get("structured_data") or []
+        if isinstance(item, dict)
+    )
+    main_text_chars = sum(
         len(clean_text(element.get("text")))
         for element in elements
         if element.get("category") in {"heading", "text"}
+        and _region(element) in {"main", "article", "body"}
+    )
+    main_section = next(
+        (section for section in payload.get("sections") or [] if section.get("kind") == "main"),
+        None,
+    )
+    main_box = main_section.get("box") if main_section else None
+
+    def inside_main(element: dict[str, Any]) -> bool:
+        if not main_box:
+            return True
+        box = element.get("box") or {}
+        left = as_float(main_box.get("x"))
+        top = as_float(main_box.get("y"))
+        right = left + as_float(main_box.get("width"))
+        bottom = top + as_float(main_box.get("height"))
+        center_x = as_float(box.get("x")) + as_float(box.get("width")) / 2
+        center_y = as_float(box.get("y")) + as_float(box.get("height")) / 2
+        return left <= center_x <= right and top <= center_y <= bottom
+
+    password_in_main = any(
+        clean_text(field.get("input_type") or field.get("type")).lower() == "password"
+        and inside_main(field)
+        for field in fields
     )
     commerce_score = 0
     if COMMERCE_ACTION_RE.search(action_text):
@@ -130,18 +168,20 @@ def _guess_page_type(payload: dict[str, Any]) -> str:
     if PRICE_RE.search(combined[:3000]):
         commerce_score += 1
 
-    if "password" in input_types or (fields and AUTH_RE.search(combined) and len(fields) <= 3):
+    if password_in_main:
         return "страница входа / регистрации"
     if commerce_score >= 2:
         if any(clean_text(link.get("text")).lower() in {"каталог", "catalog", "shop", "магазин"} for link in links):
             return "каталог / интернет-магазин"
         return "коммерческая страница / карточка товара"
-    if DOCS_RE.search(title_head) and len(headings) >= 2:
+    if DOCS_RE.search(title_head) and h2_count >= 2:
         return "документация / справочный раздел"
-    if any(element.get("tag") == "article" for element in elements) and len(headings) >= 2:
+    if h1_count == 1 and main_text_chars >= 4000 and (
+        h2_count >= 3 or article_tag or "article" in schema_types
+    ):
+        return "статья / энциклопедия"
+    if article_tag and h2_count >= 2:
         return "статья / публикация"
-    if long_text_chars >= 12000 and len(headings) >= 5:
-        return "статья / энциклопедическая страница"
     nav_text = " ".join(
         clean_text(link.get("text") or link.get("label"))
         for link in links if _region(link) == "nav"
@@ -174,6 +214,8 @@ def _build_summary(payload: dict[str, Any], page_type: str) -> str:
     candidates: list[dict[str, Any]] = []
     for element in payload.get("elements") or []:
         if element.get("category") != "text" or _region(element) not in {"main", "article", "body"}:
+            continue
+        if element.get("is_overlay"):
             continue
         text = _text(element)
         if len(text) >= 80 and not COOKIE_RE.search(text) and clean_text(element.get("tag")) not in {"td", "th", "pre"}:
@@ -435,6 +477,7 @@ def _build_navigation(payload: dict[str, Any]) -> dict[str, Any]:
         if element.get("category") == "link"
         and _region(element) == "nav"
         and _is_visible(element)
+        and not element.get("is_overlay")
     ]
     if not nav_links:
         nav_links = [
@@ -545,8 +588,14 @@ def _build_forms(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _build_capabilities(payload: dict[str, Any], navigation: dict[str, Any], overlays: list[dict[str, Any]]) -> list[str]:
     elements = payload.get("elements") or []
-    fields = [element for element in elements if element.get("category") == "field" and _is_visible(element)]
-    buttons = [element for element in elements if element.get("category") == "button" and _is_visible(element)]
+    fields = [
+        element for element in elements
+        if element.get("category") == "field" and _is_visible(element) and not element.get("is_overlay")
+    ]
+    buttons = [
+        element for element in elements
+        if element.get("category") == "button" and _is_visible(element) and not element.get("is_overlay")
+    ]
     texts = " ".join(_label(element) + " " + _text(element) for element in elements[:500]).lower()
     links = [element for element in elements if element.get("category") == "link"]
     capabilities: list[str] = []
@@ -589,6 +638,8 @@ def _build_key_actions(payload: dict[str, Any]) -> list[dict[str, Any]]:
     for element in elements:
         if element.get("category") == "button":
             label = _label(element)
+            if element.get("is_overlay"):
+                continue
             if not label or label.casefold() in seen or BOILERPLATE_RE.match(label):
                 continue
             if _region(element) == "dialog" and re.fullmatch(
@@ -608,7 +659,7 @@ def _build_key_actions(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 "importance": element.get("importance", 0),
             })
         elif element.get("category") == "link" and _is_action_link(element):
-            if _region(element) in {"nav", "footer"}:
+            if element.get("is_overlay") or _region(element) in {"nav", "footer"}:
                 continue
             label = _label(element)
             if not label or label.casefold() in seen:
@@ -625,13 +676,38 @@ def _build_key_actions(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return actions[:15]
 
 
+def _build_tables_digest(payload: dict[str, Any]) -> dict[str, Any]:
+    tables = payload.get("tables") or []
+    data_tables = [table for table in tables if table.get("is_data")]
+    items: list[dict[str, Any]] = []
+    for table in data_tables[:10]:
+        items.append({
+            "caption": table.get("caption") or None,
+            "kind": table.get("kind") or "data",
+            "headers": (table.get("headers") or [])[:10],
+            "rows": (table.get("rows") or [])[:3],
+            "row_count": as_int(table.get("row_count")),
+            "column_count": as_int(table.get("column_count")),
+            "box": table.get("box"),
+            "truncated": bool(table.get("truncated")),
+        })
+    return {
+        "total": len(tables),
+        "data": len(data_tables),
+        "navboxes": sum(1 for table in tables if table.get("kind") == "nav"),
+        "infoboxes": sum(1 for table in tables if table.get("kind") == "infobox"),
+        "empty": sum(1 for table in tables if table.get("empty")),
+        "items": items,
+    }
+
+
 def _build_media(payload: dict[str, Any]) -> dict[str, Any]:
     elements = payload.get("elements") or []
     images = [image for image in payload.get("images") or [] if clean_text(image.get("alt"))]
     images = images[:14]
     media = []
     for element in elements:
-        if element.get("tag") in {"video", "audio", "iframe"} and _is_visible(element):
+        if element.get("tag") in {"video", "audio", "iframe"} and _is_visible(element) and not element.get("is_overlay"):
             media.append({
                 "tag": element.get("tag"),
                 "label": clip(_label(element) or _text(element) or element.get("src"), 160),
@@ -659,12 +735,38 @@ def _build_layout(payload: dict[str, Any], overlays: list[dict[str, Any]]) -> di
     main = first_section("main")
     footer = first_section("footer")
     aside = first_section("aside")
+    sidebars: list[dict[str, Any]] = []
+    if aside:
+        sidebars.append({
+            "label": aside.get("label") or "Боковая колонка",
+            "box": aside.get("box"),
+            "source": "aside",
+        })
+    main_width = as_float((main or {}).get("box", {}).get("width"))
+    main_x = as_float((main or {}).get("box", {}).get("x"))
+    if main_width >= 500:
+        for element in elements:
+            box = element.get("box") or {}
+            width = as_float(box.get("width"))
+            height = as_float(box.get("height"))
+            x = as_float(box.get("x"))
+            if width < 100 or height < 100 or width > main_width * 0.25:
+                continue
+            if element.get("category") not in {"container", "table", "text", "landmark", "image"}:
+                continue
+            is_side = (x >= main_x + main_width * 0.55) or (x + width <= main_x + main_width * 0.45)
+            if not is_side:
+                continue
+            sidebars.append({
+                "label": clip(_label(element) or _text(element) or element.get("tag"), 120),
+                "box": box,
+                "source": "geometry",
+            })
+            if len(sidebars) >= 6:
+                break
     columns = "одноколоночный"
-    if main and aside:
-        main_box = main.get("box") or {}
-        aside_box = aside.get("box") or {}
-        if as_float(aside_box.get("x")) >= as_float(main_box.get("x")) + as_float(main_box.get("width")) * 0.55:
-            columns = "двухколоночный (основная область + боковая колонка)"
+    if sidebars:
+        columns = "двухколоночный (основная область + боковая колонка)"
 
     fixed = []
     for element in elements:
@@ -694,6 +796,7 @@ def _build_layout(payload: dict[str, Any], overlays: list[dict[str, Any]]) -> di
         "main": main,
         "footer": footer,
         "aside": aside,
+        "sidebars": sidebars[:6],
         "columns": columns,
         "fixed": fixed[:8],
         "overlays": overlays[:5],
@@ -713,11 +816,14 @@ def _build_removed(payload: dict[str, Any], noise: Counter[str], blocks: list[di
         "filtered_dom": as_int(counts.get("filtered_out")),
         "duplicates": noise.get("duplicate", 0),
         "boilerplate": noise.get("boilerplate", 0) + noise.get("copyright", 0),
+        "offscreen": noise.get("offscreen", 0),
+        "overlay_text": noise.get("overlay", 0),
         "social_links": noise.get("social", 0),
         "cookie_overlays": len(overlays),
         "decorative_images": decorative,
         "navigation_links": navigation.get("nav_links_total", 0),
         "footer_links": navigation.get("footer_total", 0),
+        "navboxes": sum(1 for table in payload.get("tables") or [] if table.get("kind") == "nav"),
         "secondary_sections": 0,
         "sections_omitted": max(0, len(blocks) - 12),
     }
@@ -750,6 +856,24 @@ def build_semantic(payload: dict[str, Any], max_chars: int = 18000) -> tuple[dic
                 "label": clip(_label(element) or "Запрос согласия", 140),
                 "box": element.get("box"),
             })
+    image_alts = {
+        clean_text(image.get("alt")).casefold()
+        for image in payload.get("images") or []
+        if clean_text(image.get("alt"))
+    }
+    table_ids = {element.get("id") for element in elements if element.get("tag") == "table"}
+    element_by_id = {element.get("id"): element for element in elements}
+    table_descendants: set[str] = set()
+    for element in elements:
+        parent_id = element.get("parent_id")
+        visited: set[str] = set()
+        while parent_id and parent_id not in visited:
+            visited.add(parent_id)
+            if parent_id in table_ids:
+                table_descendants.add(element.get("id"))
+                break
+            parent = element_by_id.get(parent_id)
+            parent_id = parent.get("parent_id") if parent else None
 
     seen: set[tuple[str, str]] = set()
     content: list[dict[str, Any]] = []
@@ -757,6 +881,18 @@ def build_semantic(payload: dict[str, Any], max_chars: int = 18000) -> tuple[dic
     for element in elements:
         region = _region(element)
         category = element.get("category")
+        if _is_above_document(element):
+            noise["offscreen"] += 1
+            continue
+        if element.get("id") in table_descendants:
+            noise["table_content"] += 1
+            continue
+        if element.get("is_overlay"):
+            noise["overlay"] += 1
+            continue
+        if element.get("tag") == "figcaption" and _text(element).casefold() in image_alts:
+            noise["duplicate"] += 1
+            continue
         if region in {"nav", "footer"}:
             if category == "link":
                 noise["navigation"] += 1
@@ -792,6 +928,7 @@ def build_semantic(payload: dict[str, Any], max_chars: int = 18000) -> tuple[dic
     section_level = 2 if any(level <= 2 for level in heading_levels) else 3
     blocks, omitted = _assign_blocks(content, section_level=section_level, code_parents=code_parents)
     navigation = _build_navigation(payload)
+    tables = _build_tables_digest(payload)
     forms = _build_forms(payload)
     capabilities = _build_capabilities(payload, navigation, overlays)
     key_actions = _build_key_actions(payload)
@@ -838,6 +975,10 @@ def build_semantic(payload: dict[str, Any], max_chars: int = 18000) -> tuple[dic
     content_chars += sum(len(item.get("label") or "") for item in key_actions)
     content_chars += sum(len(item or "") for item in navigation.get("primary") or [])
     content_chars += sum(len(field.get("label") or "") for form in forms for field in form.get("fields") or [])
+    content_chars += sum(
+        len(table.get("caption") or "") + sum(len(cell) for row in table.get("rows") or [] for cell in row)
+        for table in tables.get("items") or []
+    )
     content_chars += sum(len(capability) for capability in capabilities)
     ratio = 0.0
     if source_text_chars > 0:
@@ -853,12 +994,19 @@ def build_semantic(payload: dict[str, Any], max_chars: int = 18000) -> tuple[dic
         "language": clean_text(page.get("lang")),
         "sections": blocks,
         "navigation": navigation,
+        "tables": tables,
         "forms": forms,
         "capabilities": capabilities,
         "key_actions": key_actions,
         "media": media,
         "layout": layout,
         "removed": removed,
+        "completeness": {
+            "scroll": payload.get("scroll") or {},
+            "image_health": payload.get("image_health") or {},
+            "tables_total": as_int((payload.get("counts") or {}).get("tables")),
+            "tables_empty": as_int((payload.get("counts") or {}).get("empty_tables")),
+        },
         "stats": {
             "source_text_chars": source_text_chars,
             "content_chars": content_chars,
@@ -993,6 +1141,31 @@ def _render_semantic(digest: dict[str, Any], max_chars: int = 18000) -> str:
         lines.append("Подвал: " + " · ".join(item.get("text") or "" for item in footer[:12]))
     lines.append("")
 
+    table_info = digest.get("tables") or {}
+    if as_int(table_info.get("total")):
+        lines.extend(["ТАБЛИЦЫ", "-" * 32])
+        lines.append(
+            f"Всего таблиц: {table_info.get('total')} | данных: {table_info.get('data')} "
+            f"| infobox: {table_info.get('infoboxes')} | navbox: {table_info.get('navboxes')}"
+        )
+        for index, table in enumerate(table_info.get("items") or [], start=1):
+            caption = table.get("caption") or "без caption"
+            line = (
+                f"{index}. [{table.get('kind')}] «{caption}»"
+                f" — {table.get('row_count')}×{table.get('column_count')}"
+            )
+            if table.get("box"):
+                line += f" @ {_coord(table['box'])}"
+            lines.append(line)
+            if table.get("headers"):
+                lines.append("   Заголовки: " + " | ".join(table["headers"][:10]))
+            for row in (table.get("rows") or [])[:2]:
+                if any(row):
+                    lines.append("   | " + " | ".join(clip(cell, 160) for cell in row[:10]))
+        if as_int(table_info.get("data")) > len(table_info.get("items") or []):
+            lines.append(f"… ещё таблиц: {as_int(table_info.get('data')) - len(table_info.get('items') or [])}")
+        lines.append("")
+
     forms = digest.get("forms") or []
     lines.extend(["ФОРМЫ И ФУНКЦИИ", "-" * 32])
     if forms:
@@ -1051,6 +1224,11 @@ def _render_semantic(digest: dict[str, Any], max_chars: int = 18000) -> str:
         if section:
             lines.append(f"- {label}: «{section.get('label')}» @ {_coord(section.get('box'))}")
     lines.append(f"- Колонки: {layout.get('columns')}")
+    if layout.get("sidebars"):
+        rendered = "; ".join(
+            f"«{item.get('label')}» @ {_coord(item.get('box'))}" for item in layout["sidebars"][:4]
+        )
+        lines.append(f"- Боковые блоки: {rendered}")
     if layout.get("fixed"):
         fixed = ", ".join(
             f"«{item.get('label')}» ({item.get('position')})" for item in layout["fixed"][:5]
@@ -1061,19 +1239,40 @@ def _render_semantic(digest: dict[str, Any], max_chars: int = 18000) -> str:
     if layout.get("screen_count"):
         lines.append(f"- Высота страницы: около {layout['screen_count']} экранов")
 
+    completeness = digest.get("completeness") or {}
+    scroll = completeness.get("scroll") or {}
+    health = completeness.get("image_health") or {}
+    lines.extend(["", "ПОЛНОТА", "-" * 32])
+    if scroll:
+        lines.append(
+            f"- Автоскролл: {as_int(scroll.get('screens_scrolled'))} из "
+            f"{as_int(scroll.get('screens_total'))} экранов; "
+            f"полное покрытие: {'да' if scroll.get('complete') else 'нет'}"
+        )
+    if health:
+        lines.append(
+            f"- Изображения: загружено {as_int(health.get('loaded'))} из "
+            f"{as_int(health.get('meaningful'))} не-декоративных"
+        )
+    if completeness.get("tables_total"):
+        lines.append(
+            f"- Таблицы: {as_int(completeness.get('tables_total'))}, "
+            f"без содержимого: {as_int(completeness.get('tables_empty'))}"
+        )
+
     removed = digest.get("removed") or {}
     lines.extend(["", "СЖАТИЕ", "-" * 32])
     lines.append(
         "Удалено/сокращено: дубликаты — {duplicates}, шаблонные фразы — {boilerplate}, "
         "скрытые элементы — {hidden}, декоративные изображения — {decorative}, "
         "навигационных ссылок — {navigation}, ссылок подвала — {footer}, "
-        "второстепенных разделов — {secondary}.".format(
-            duplicates=as_int(removed.get("duplicates")),
+        "navbox-таблиц — {navboxes}, второстепенных разделов — {secondary}.".format(            duplicates=as_int(removed.get("duplicates")),
             boilerplate=as_int(removed.get("boilerplate")),
             hidden=as_int(removed.get("hidden")),
             decorative=as_int(removed.get("decorative_images")),
             navigation=as_int(removed.get("navigation_links")),
             footer=as_int(removed.get("footer_links")),
+            navboxes=as_int(removed.get("navboxes")),
             secondary=as_int(removed.get("secondary_sections")),
         )
     )

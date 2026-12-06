@@ -250,6 +250,8 @@ def category_for(element: dict[str, Any]) -> str:
         return "link"
     if tag == "img":
         return "image"
+    if tag == "table" or role == "table":
+        return "table"
     if tag in MEDIA_TAGS:
         return "media"
     if tag in LANDMARK_TAGS or role in {"banner", "navigation", "main", "contentinfo", "complementary", "search", "dialog", "alertdialog"}:
@@ -281,6 +283,8 @@ def _importance(element: dict[str, Any]) -> int:
         score = 40
     elif category == "image":
         score = 22
+    elif category == "table":
+        score = 52
     elif category == "media":
         score = 29
     elif category == "form":
@@ -357,6 +361,7 @@ def normalize_elements(raw_elements: list[dict[str, Any]]) -> list[dict[str, Any
         element["text_length"] = len(element["text"])
         element["category"] = category_for(element)
         element["visible"] = bool(element.get("visible", True))
+        element["is_overlay"] = bool(element.get("is_overlay"))
         element["interactive"] = bool(element.get("interactive"))
         element["is_landmark"] = bool(element.get("is_landmark"))
         element["parent_id"] = clean_text(element.get("parent_id")) or None
@@ -488,6 +493,8 @@ def build_sections(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
         descendants = _descendants(element, children)
         heading = next((child for child in descendants if child["category"] == "heading" and child.get("text")), None)
         area = box_area(element["box"])
+        if as_float(element["box"].get("y")) + as_float(element["box"].get("height")) <= 0:
+            continue
         if kind in {"article", "section"} and not heading and not element.get("aria_label") and area < 30000:
             continue
         if element["id"] in seen:
@@ -527,6 +534,64 @@ def _field_payload(element: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def build_tables(raw_tables: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    tables: list[dict[str, Any]] = []
+    for index, raw in enumerate(raw_tables, start=1):
+        if not isinstance(raw, dict):
+            continue
+        headers = [clean_text(value) for value in (raw.get("headers") or []) if clean_text(value)]
+        rows: list[list[str]] = []
+        for row in raw.get("rows") or []:
+            if isinstance(row, list):
+                rows.append([clip(value, 500) for value in row])
+        caption = clip(raw.get("caption"), 300)
+        kind = clean_text(raw.get("kind")).lower() or "data"
+        if kind not in {"data", "infobox", "nav"}:
+            kind = "data"
+        if not caption:
+            caption = "Infobox" if kind == "infobox" else "Navbox" if kind == "nav" else f"Таблица #{index}"
+        text = clean_text(raw.get("text")) or caption or " | ".join(headers)
+        row_count = as_int(raw.get("row_count"), len(rows))
+        column_count = as_int(raw.get("column_count"), max((len(row) for row in rows), default=len(headers)))
+        tables.append({
+            "id": raw.get("id"),
+            "index": as_int(raw.get("index"), index),
+            "kind": kind,
+            "is_data": kind != "nav",
+            "is_navbox": kind == "nav",
+            "caption": caption,
+            "headers": headers[:40],
+            "header_row_index": as_int(raw.get("header_row_index"), -1),
+            "header_row_count": as_int(raw.get("header_row_count")),
+            "row_count": row_count,
+            "column_count": column_count,
+            "rows": rows[:8],
+            "text": clip(text, 2000),
+            "empty": not bool(text),
+            "truncated": bool(raw.get("truncated")) or len(rows) > 8,
+            "colspan_rowspan": bool(raw.get("colspan_rowspan")),
+            "visible": bool(raw.get("visible")),
+            "box": _normalize_box(raw.get("box")),
+            "selector": clean_text(raw.get("selector")) or None,
+        })
+    return tables
+
+
+def _attach_table_summaries(elements: list[dict[str, Any]], tables: list[dict[str, Any]]) -> None:
+    by_id = {table["id"]: table for table in tables if table.get("id")}
+    for element in elements:
+        table = by_id.get(element["id"])
+        if not table:
+            continue
+        element["table_kind"] = table["kind"]
+        element["table_caption"] = table["caption"]
+        element["table_rows"] = table["row_count"]
+        element["table_columns"] = table["column_count"]
+        element["text"] = table["caption"] or " | ".join(table["headers"][:4]) or table["text"]
+        element["category"] = "table"
+        element["importance"] = max(element["importance"], 55)
+
+
 def build_forms(elements: list[dict[str, Any]]) -> dict[str, Any]:
     by_form: dict[str, list[dict[str, Any]]] = {}
     form_elements: list[dict[str, Any]] = []
@@ -543,6 +608,8 @@ def build_forms(elements: list[dict[str, Any]]) -> dict[str, Any]:
 
     forms: list[dict[str, Any]] = []
     for index, form in enumerate(form_elements, start=1):
+        if form.get("is_overlay"):
+            continue
         related = by_form.get(form["id"], [])
         fields = [_field_payload(element) for element in related]
         buttons = [
@@ -571,6 +638,8 @@ def build_forms(elements: list[dict[str, Any]]) -> dict[str, Any]:
                 label = "Контактная форма"
         if not label:
             label = f"Форма #{index}"
+        if not fields and not buttons:
+            continue
         forms.append({
             "id": form["id"],
             "label": clip(label, 180),
@@ -661,6 +730,7 @@ def build_images(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "id": element["id"],
             "src": src,
             "alt": clip(alt, 400),
+            "alt_source": element.get("alt_source"),
             "decorative": not bool(alt),
             "box": element["box"],
             "natural_width": as_int(element.get("natural_width")),
@@ -738,7 +808,7 @@ def _merge_page_meta(extracted: dict[str, Any], static: dict[str, Any], headings
     }
 
 
-def _counts(elements: list[dict[str, Any]], extracted: dict[str, Any], forms: dict[str, Any]) -> dict[str, Any]:
+def _counts(elements: list[dict[str, Any]], extracted: dict[str, Any], forms: dict[str, Any], tables: list[dict[str, Any]]) -> dict[str, Any]:
     categories = Counter(element["category"] for element in elements)
     tags = Counter(element["tag"] for element in elements)
     return {
@@ -752,6 +822,11 @@ def _counts(elements: list[dict[str, Any]], extracted: dict[str, Any], forms: di
         "fields": categories.get("field", 0),
         "images": tags.get("img", 0),
         "forms": len(forms.get("forms") or []),
+        "tables": len(tables),
+        "data_tables": sum(1 for table in tables if table.get("is_data")),
+        "nav_tables": sum(1 for table in tables if table.get("kind") == "nav"),
+        "infobox_tables": sum(1 for table in tables if table.get("kind") == "infobox"),
+        "empty_tables": sum(1 for table in tables if table.get("empty")),
         "iframes": tags.get("iframe", 0),
         "fixed": sum(1 for element in elements if "fixed" in element.get("flags", [])),
         "sticky": sum(1 for element in elements if "sticky" in element.get("flags", [])),
@@ -771,14 +846,21 @@ def build_payload(
 ) -> tuple[dict[str, Any], str]:
     extracted = capture.get("extracted") or {}
     elements = normalize_elements(extracted.get("elements") or [])
+    tables = build_tables(extracted.get("tables") or [])
+    _attach_table_summaries(elements, tables)
     sections = build_sections(elements)
     headings = build_headings(elements)
     forms = build_forms(elements)
+    form_ids_with_content = {form["id"] for form in forms.get("forms") or []}
+    sections = [
+        section for section in sections
+        if section.get("kind") != "form" or section.get("id") in form_ids_with_content
+    ]
     page = _merge_page_meta(extracted, static, headings)
     links = build_links(elements, capture.get("final_url") or requested_url)
     images = build_images(elements)
     interactive = build_interactive(elements)
-    counts = _counts(elements, extracted, forms)
+    counts = _counts(elements, extracted, forms, tables)
 
     runtime_styles = (extracted.get("inline") or {}).get("stylesheets") or []
     runtime_scripts = (extracted.get("inline") or {}).get("scripts") or []
@@ -827,11 +909,14 @@ def build_payload(
         },
         "viewport": extracted.get("viewport") or {},
         "document": extracted.get("document") or {},
+        "scroll": capture.get("scroll") or (extracted.get("stats") or {}).get("scroll") or {},
+        "image_health": capture.get("image_health") or {},
         "resources": resources,
         "structured_data": static.get("structured_data") or [],
         "counts": counts,
         "headings": headings,
         "sections": sections,
+        "tables": tables,
         "forms": forms.get("forms") or [],
         "standalone_fields": forms.get("standalone_fields") or [],
         "interactive": interactive,
@@ -845,6 +930,7 @@ def build_payload(
             "heading_count": len(headings),
             "link_count": len(links),
             "image_count": len(images),
+            "table_count": len(tables),
             "compression": "semantic-v1",
         },
     }
@@ -852,5 +938,5 @@ def build_payload(
     digest, semantic_text = build_semantic(payload, max_chars=semantic_limit)
     payload["semantic"] = digest
     payload["analysis"]["page_type"] = digest.get("page_type")
-    payload["analysis"]["compression_ratio"] = digest.get("compression_ratio")
+    payload["analysis"]["compression_ratio"] = (digest.get("stats") or {}).get("compression_ratio")
     return payload, semantic_text

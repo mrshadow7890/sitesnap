@@ -36,6 +36,7 @@
     if (value === null || value === undefined) return "";
     return String(value)
       .replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, "")
+      .replace(/\u00a0/g, " ")
       .replace(/\s+/g, " ")
       .trim();
   };
@@ -90,9 +91,18 @@
     return norm(clone.textContent || "");
   };
 
+  const effectiveAlt = (el) => {
+    const alt = norm(el.getAttribute("alt"));
+    if (alt) return alt;
+    const figure = el.closest("figure");
+    if (!figure) return "";
+    const caption = figure.querySelector("figcaption");
+    return norm(caption ? (caption.innerText || caption.textContent || "") : "");
+  };
+
   const fullText = (el) => {
     if (!el) return "";
-    if (el.tagName === "IMG") return norm(el.getAttribute("alt") || "");
+    if (el.tagName === "IMG") return effectiveAlt(el);
     if (el.tagName === "INPUT") {
       const type = (el.getAttribute("type") || "text").toLowerCase();
       if (["button", "submit", "reset"].includes(type)) return norm(el.value || el.getAttribute("aria-label") || "");
@@ -140,7 +150,7 @@
     }
 
     if (el.tagName === "IMG") {
-      const alt = norm(el.getAttribute("alt"));
+      const alt = effectiveAlt(el);
       if (alt) return clip(alt, LABEL_LIMIT);
       try {
         const source = el.currentSrc || el.src || "";
@@ -366,6 +376,10 @@
       overflow: cs.overflow,
       textTransform: cs.textTransform
     };
+    const pinnedMap = window.__siteSnapPinned instanceof Map ? window.__siteSnapPinned : new Map();
+    const pinnedPosition = pinnedMap.get(el) || (["fixed", "sticky"].includes(style.position) ? style.position : null);
+    const flags = pinnedPosition ? [pinnedPosition] : [];
+    const overlay = el.closest("#wmde-banner-app, [id*='banner-app'], [class*='fundraising'], [class*='centralnotice'], [aria-label*='Fundraising' i]");
 
     const classes = Array.from(el.classList || []).slice(0, 12);
     const optionsList = tag === "select"
@@ -401,7 +415,8 @@
       href: linkHref,
       src: imgSrc,
       current_src: currentSrc,
-      alt: tag === "img" ? clip(el.getAttribute("alt"), 500) : null,
+      alt: tag === "img" ? clip(effectiveAlt(el), 500) : null,
+      alt_source: tag === "img" ? (norm(el.getAttribute("alt")) ? "attribute" : effectiveAlt(el) ? "figcaption" : null) : null,
       natural_width: tag === "img" ? Math.round(el.naturalWidth || 0) : null,
       natural_height: tag === "img" ? Math.round(el.naturalHeight || 0) : null,
       loading: tag === "img" ? el.getAttribute("loading") : null,
@@ -435,7 +450,9 @@
       form_id: null,
       style,
       importance: 0,
-      flags: []
+      pinned_at_scroll: !!pinnedPosition,
+      is_overlay: !!overlay,
+      flags
     };
 
     return { el, data };
@@ -476,6 +493,97 @@
   }
 
   const visibleElements = allData.map(({ data }) => data);
+
+  const tableCellText = (cell) => {
+    const text = norm(cell.innerText || cell.textContent || "");
+    if (text) return text;
+    return norm(Array.from(cell.querySelectorAll("img[alt]")).map((img) => img.getAttribute("alt") || "").join(" "));
+  };
+
+  const expandTableRows = (rows) => {
+    const grid = [];
+    rows.forEach((row, rowIndex) => {
+      if (!grid[rowIndex]) grid[rowIndex] = [];
+      let columnIndex = 0;
+      Array.from(row.cells || []).forEach((cell) => {
+        while (grid[rowIndex][columnIndex] !== undefined) columnIndex += 1;
+        const colspan = Math.max(1, Math.min(50, Number(cell.colSpan) || 1));
+        const rowspan = Math.max(1, Math.min(100, Number(cell.rowSpan) || 1));
+        const value = tableCellText(cell);
+        for (let dr = 0; dr < rowspan; dr += 1) {
+          if (!grid[rowIndex + dr]) grid[rowIndex + dr] = [];
+          for (let dc = 0; dc < colspan; dc += 1) {
+            grid[rowIndex + dr][columnIndex + dc] = value;
+          }
+        }
+        columnIndex += colspan;
+      });
+    });
+    return grid;
+  };
+
+  const tables = Array.from(document.querySelectorAll("table")).map((table, index) => {
+    const rows = Array.from(table.rows || []);
+    const grid = expandTableRows(rows);
+    const columnCount = grid.reduce((maximum, row) => Math.max(maximum, row.length), 0);
+    const headerRows = [];
+    for (const row of rows) {
+      const cells = Array.from(row.cells || []);
+      if (cells.length > 0 && cells.every((cell) => cell.tagName === "TH")) {
+        headerRows.push(row);
+      } else {
+        break;
+      }
+    }
+    const headerGrids = expandTableRows(headerRows);
+    const headers = [];
+    for (let column = 0; column < columnCount; column += 1) {
+      const values = [];
+      for (const headerGrid of headerGrids) {
+        const value = norm(headerGrid[column] || "");
+        if (value && !values.includes(value)) values.push(value);
+      }
+      headers.push(clip(values.join(" / "), 200));
+    }
+    const headerCount = headerRows.length;
+    const dataGrid = grid.slice(headerCount);
+    const previewRows = dataGrid.slice(0, 8).map((row) => row.slice(0, 30).map((value) => value || ""));
+    const caption = table.caption ? norm(table.caption.innerText || table.caption.textContent || "") : "";
+    const tokens = `${table.id || ""} ${typeof table.className === "string" ? table.className : ""}`.toLowerCase();
+    const role = norm(table.getAttribute("role")).toLowerCase();
+    const isNav = !!(table.closest(".navbox, [role='navigation']") || /(navbox|nav-box|navigation)/.test(tokens) || role === "navigation");
+    const isInfobox = !!(table.closest(".infobox") || /infobox/.test(tokens));
+    const style = getComputedStyle(table);
+    const rect = table.getBoundingClientRect();
+    const visible = isVisible(table, style, rect);
+    const text = norm(previewRows.map((row) => row.join(" | ")).join(" || "));
+    return {
+      id: idMap.get(table) || null,
+      index: index + 1,
+      kind: isNav ? "nav" : (isInfobox ? "infobox" : "data"),
+      is_data: !isNav,
+      is_navbox: isNav,
+      caption: clip(caption, 300),
+      headers: headers.filter(Boolean).slice(0, 40),
+      header_row_index: headerCount ? 0 : -1,
+      header_row_count: headerCount,
+      row_count: rows.length,
+      column_count: columnCount,
+      rows: previewRows,
+      text: clip(text || caption || headers.join(" | "), 2000),
+      truncated: dataGrid.length > 8 || columnCount > 30,
+      colspan_rowspan: rows.some((row) => Array.from(row.cells || []).some((cell) => (cell.colSpan || 1) > 1 || (cell.rowSpan || 1) > 1)),
+      visible,
+      box: visible ? {
+        x: round(rect.left + window.scrollX),
+        y: round(rect.top + window.scrollY),
+        width: round(rect.width),
+        height: round(rect.height)
+      } : { x: 0, y: 0, width: 0, height: 0 },
+      selector: table.id && document.querySelectorAll("#" + CSS.escape(table.id)).length === 1 ? "#" + CSS.escape(table.id) : null
+    };
+  });
+
   const styleSheets = Array.from(document.styleSheets).map((sheet) => {
     let rules = null;
     try {
@@ -550,6 +658,7 @@
       stylesheets: styleSheets,
       scripts: scripts.slice(0, 200)
     },
-    elements: visibleElements
+    elements: visibleElements,
+    tables
   };
 }

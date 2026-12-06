@@ -183,6 +183,34 @@ def _render_forms(payload: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _render_tables(payload: dict[str, Any]) -> list[str]:
+    tables = payload.get("tables") or []
+    lines = ["ТАБЛИЦЫ", "-" * 64]
+    if not tables:
+        lines.append("Таблицы не обнаружены.")
+        return lines
+    for table in tables:
+        kind = table.get("kind") or "data"
+        caption = table.get("caption") or "без caption"
+        lines.append(
+            f"{table.get('index')}. [{kind}] «{clip(caption, 240)}» @ {format_box(table.get('box'))}"
+            f" | строк: {as_int(table.get('row_count'))}"
+            f" | столбцов: {as_int(table.get('column_count'))}"
+            + (" | merged cells" if table.get("colspan_rowspan") else "")
+            + (" | не видна" if not table.get("visible") else "")
+        )
+        if table.get("headers"):
+            lines.append("   заголовки: " + " | ".join(clip(value, 120) for value in table["headers"][:12]))
+        row_limit = 1 if kind == "nav" else 4
+        for row in (table.get("rows") or [])[:row_limit]:
+            lines.append("   | " + " | ".join(clip(value, 160) for value in row[:12]))
+        if table.get("truncated"):
+            lines.append("   … показаны первые строки; полные данные — в structure.json")
+        if table.get("empty"):
+            lines.append("   (содержимое не извлечено)")
+    return lines
+
+
 def _render_links(payload: dict[str, Any]) -> list[str]:
     links = payload.get("links") or []
     unique: list[dict[str, Any]] = []
@@ -283,8 +311,22 @@ def render_structure_txt(payload: dict[str, Any]) -> str:
         f"кнопок: {format_number(counts.get('buttons'))} | "
         f"полей: {format_number(counts.get('fields'))} | "
         f"форм: {format_number(counts.get('forms'))} | "
-        f"изображений: {format_number(counts.get('images'))}",
+        f"изображений: {format_number(counts.get('images'))} | "
+        f"таблиц: {format_number(counts.get('tables'))}",
     ]
+    scroll = payload.get("scroll") or {}
+    if scroll:
+        lines.append(
+            f"Автоскролл: {as_int(scroll.get('screens_scrolled'))} из "
+            f"{as_int(scroll.get('screens_total'))} экранов; "
+            f"полное покрытие: {'да' if scroll.get('complete') else 'нет'}"
+        )
+    health = payload.get("image_health") or {}
+    if health:
+        lines.append(
+            f"Изображения: загружено {as_int(health.get('loaded'))} из "
+            f"{as_int(health.get('meaningful'))} не-декоративных"
+        )
     if page.get("description"):
         lines.append(f"Описание: {page['description']}")
     if capture.get("warnings"):
@@ -302,6 +344,8 @@ def render_structure_txt(payload: dict[str, Any]) -> str:
     lines.append("")
 
     lines.extend(_render_forms(payload))
+    lines.append("")
+    lines.extend(_render_tables(payload))
     lines.append("")
     lines.extend(_render_links(payload))
     lines.append("")

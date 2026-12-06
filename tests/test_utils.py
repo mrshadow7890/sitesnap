@@ -20,6 +20,7 @@ class UtilsTests(unittest.TestCase):
     def test_clean_text_collapses_whitespace_and_invisible_chars(self) -> None:
         value = "  Привет\u200b\n\nмир\t!  "
         self.assertEqual(clean_text(value), "Привет мир !")
+        self.assertEqual(clean_text("Заголовок\u00a0страницы"), "Заголовок страницы")
 
     def test_clip_adds_ellipsis(self) -> None:
         self.assertEqual(clip("abcdef", 4), "abc…")

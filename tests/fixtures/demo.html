@@ -78,9 +78,10 @@
         <button type="button" class="secondary" onclick="document.getElementById('details').hidden=false">Показать детали</button>
         <p id="details" hidden>Скрытый блок, который появляется после нажатия. Он не должен попадать в исходный снимок.</p>
       </div>
-      <div>
-        <img src="logo.svg" alt="Иллюстрация Demo Store">
-      </div>
+      <figure>
+        <img src="logo.svg" alt="">
+        <figcaption>Иллюстрация Demo Store</figcaption>
+      </figure>
     </section>
 
     <section id="catalog">
@@ -119,7 +120,7 @@
       <div role="heading" aria-level="3">Условия покупки</div>
       <table>
         <caption>Сравнение условий</caption>
-        <thead><tr><th>Условие</th><th>Стандарт</th><th>Премиум</th></tr></thead>
+        <thead><tr><th rowspan="2">Условие</th><th colspan="2">Тариф</th></tr><tr><th>Стандарт</th><th>Премиум</th></tr></thead>
         <tbody>
           <tr><td>Доставка</td><td>2–3 дня</td><td>1 день</td></tr>
           <tr><td>Гарантия</td><td>2 года</td><td>3 года</td></tr>

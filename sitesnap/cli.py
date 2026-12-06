@@ -70,8 +70,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--wait-ms", type=int, default=1500, metavar="MS", help="Дополнительное ожидание динамики после загрузки (по умолчанию: 1500)")
     parser.add_argument("--wait-for", metavar="CSS", help="Дождаться появления CSS-селектора перед снимком")
     parser.add_argument("--no-scroll", action="store_true", help="Не прокручивать страницу для lazy-load")
-    parser.add_argument("--max-scroll-screens", type=int, default=12, metavar="N", help="Максимум экранов автоскролла (по умолчанию: 12)")
+    parser.add_argument("--max-scroll-screens", type=int, default=0, metavar="N", help="Максимум экранов автоскролла; 0 = вся страница")
     parser.add_argument("--scroll-pause", type=int, default=250, metavar="MS", help="Пауза между шагами автоскролла (по умолчанию: 250)")
+    parser.add_argument("--scroll-time-limit", type=int, default=30000, metavar="MS", help="Лимит времени автоскролла (по умолчанию: 30000)")
     parser.add_argument("--max-elements", type=int, default=5000, metavar="N", help="Максимум извлекаемых элементов (по умолчанию: 5000)")
     parser.add_argument("--semantic-limit", type=int, default=18000, metavar="N", help="Лимит символов semantic.txt (по умолчанию: 18000)")
     parser.add_argument("--user-agent", help="Переопределить User-Agent браузера")
@@ -154,8 +155,9 @@ def main(argv: list[str] | None = None) -> int:
         user_agent=args.user_agent,
         ignore_https_errors=args.ignore_https_errors,
         scroll=not args.no_scroll,
-        max_scroll_screens=max(1, args.max_scroll_screens),
+        max_scroll_screens=max(0, args.max_scroll_screens),
         scroll_pause_ms=max(50, args.scroll_pause),
+        scroll_time_limit_ms=max(1000, args.scroll_time_limit),
         max_elements=args.max_elements,
         wait_for=args.wait_for,
     )

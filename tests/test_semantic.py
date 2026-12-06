@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import copy
 import json
 import unittest
 
 from sitesnap.reports import render_structure_txt
-from sitesnap.semantic import build_semantic
+from sitesnap.semantic import _guess_page_type, build_semantic
 
 
 def _box(x: float, y: float, width: float, height: float) -> dict[str, float]:
@@ -217,6 +218,36 @@ class SemanticTests(unittest.TestCase):
         digest, _ = build_semantic(self.payload)
         self.assertNotIn("References", [section.get("title") for section in digest["sections"]])
         self.assertEqual(digest["removed"]["secondary_sections"], 1)
+
+    def test_page_type_is_structural_not_header_login_link(self) -> None:
+        payload = copy.deepcopy(self.payload)
+        payload["page"]["title"] = "Python (programming language) - Wikipedia"
+        payload["page"]["description"] = ""
+        payload["elements"] = [
+            element for element in payload["elements"]
+            if element["category"] not in {"heading", "text", "field", "button"}
+        ]
+        payload["elements"].extend([
+            _element("a1", "a", "link", label="Войти", text="Войти", region="header", order=1),
+            _element("a2", "h1", "heading", label="Python", text="Python", box=(80, 80, 600, 40), region="main", parent_id="e6", order=2),
+            _element("a3", "p", "text", text="Long article body. " * 400, box=(80, 130, 600, 400), region="main", parent_id="e6", order=3),
+            _element("a4", "h2", "heading", label="History", text="History", box=(80, 600, 600, 30), region="main", order=4),
+            _element("a5", "h2", "heading", label="Design", text="Design", box=(80, 700, 600, 30), region="main", order=5),
+            _element("a6", "h2", "heading", label="Libraries", text="Libraries", box=(80, 800, 600, 30), region="main", order=6),
+        ])
+        payload["headings"] = [
+            {"id": "a2", "level": 1, "text": "Python", "box": _box(80, 80, 600, 40)},
+            {"id": "a4", "level": 2, "text": "History", "box": _box(80, 600, 600, 30)},
+            {"id": "a5", "level": 2, "text": "Design", "box": _box(80, 700, 600, 30)},
+            {"id": "a6", "level": 2, "text": "Libraries", "box": _box(80, 800, 600, 30)},
+        ]
+        payload["structured_data"] = [{"type": "Article", "name": "Python"}]
+        self.assertEqual(_guess_page_type(payload), "статья / энциклопедия")
+
+        payload["elements"].append(
+            _element("a7", "input", "field", label="Пароль", input_type="password", box=(80, 500, 200, 40), region="form", order=7)
+        )
+        self.assertEqual(_guess_page_type(payload), "страница входа / регистрации")
 
     def test_structure_report_contains_tree_and_forms(self) -> None:
         digest, _ = build_semantic(self.payload)

@@ -48,8 +48,9 @@ class CaptureOptions:
     user_agent: str | None = None
     ignore_https_errors: bool = False
     scroll: bool = True
-    max_scroll_screens: int = 12
+    max_scroll_screens: int = 0
     scroll_pause_ms: int = 250
+    scroll_time_limit_ms: int = 30000
     max_elements: int = 5000
     wait_for: str | None = None
     text_limit: int = 3000
@@ -108,33 +109,159 @@ def _launch_browser(playwright: Any, kind: str, headless: bool, timeout_ms: int)
     )
 
 
-def _auto_scroll(page: Any, options: CaptureOptions) -> tuple[bool, list[str]]:
-    warnings: list[str] = []
-    if not options.scroll:
-        return False, warnings
+def _prepare_lazy_images(page: Any) -> int:
+    return as_int(page.evaluate("""() => {
+        const images = Array.from(document.images || []);
+        for (const image of images) {
+            if (image.loading === "lazy") image.loading = "eager";
+        }
+        return images.length;
+    }"""))
 
+
+def _wait_for_images(page: Any, timeout_ms: int = 5000) -> None:
+    try:
+        page.evaluate("""async (timeout) => {
+            const images = Array.from(document.images || []);
+            const jobs = images.map((image) => {
+                if (typeof image.decode !== "function") return Promise.resolve();
+                return image.decode().catch(() => {});
+            });
+            await Promise.race([
+                Promise.all(jobs),
+                new Promise((resolve) => setTimeout(resolve, timeout))
+            ]);
+        }""", max(500, timeout_ms))
+    except Exception:
+        pass
+
+
+def _probe_pinned(page: Any) -> int:
+    try:
+        return as_int(page.evaluate("""() => {
+            const pinned = window.__siteSnapPinned instanceof Map ? window.__siteSnapPinned : new Map();
+            window.__siteSnapPinned = pinned;
+            const viewportHeight = window.innerHeight;
+            for (const element of document.querySelectorAll("*")) {
+                const style = getComputedStyle(element);
+                if (style.position !== "fixed" && style.position !== "sticky") continue;
+                const rect = element.getBoundingClientRect();
+                if (rect.width < 1 || rect.height < 1) continue;
+                if (style.display === "none" || style.visibility === "hidden" || Number.parseFloat(style.opacity || "1") < 0.03) continue;
+                if (rect.bottom < 0 || rect.top > viewportHeight) continue;
+                pinned.set(element, style.position);
+            }
+            return pinned.size;
+        }"""))
+    except Exception:
+        return 0
+
+
+def _image_health(page: Any) -> dict[str, Any]:
+    try:
+        data = page.evaluate("""() => {
+            const normalize = (value) => String(value || "").replace(/\\s+/g, " ").trim();
+            const images = Array.from(document.images || []);
+            const meaningful = images.filter((image) => {
+                if (image.getClientRects().length === 0) return false;
+                if (getComputedStyle(image).display === "none") return false;
+                if (normalize(image.getAttribute("alt"))) return true;
+                const figure = image.closest("figure");
+                const caption = figure ? figure.querySelector("figcaption") : null;
+                return !!normalize(caption ? (caption.innerText || caption.textContent || "") : "");
+            });
+            const loaded = meaningful.filter((image) => image.naturalWidth > 0 && image.naturalHeight > 0);
+            return {
+                total: images.length,
+                meaningful: meaningful.length,
+                loaded: loaded.length,
+                missing: meaningful.length - loaded.length
+            };
+        }""")
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _auto_scroll(page: Any, options: CaptureOptions) -> tuple[bool, list[str], dict[str, Any]]:
+    warnings: list[str] = []
+    coverage: dict[str, Any] = {
+        "screens_scrolled": 0,
+        "screens_total": 0,
+        "complete": False,
+        "reason": "disabled",
+    }
+    if not options.scroll:
+        _probe_pinned(page)
+        return False, warnings, coverage
+
+    _prepare_lazy_images(page)
     viewport_height = as_int(page.evaluate("window.innerHeight"), options.viewport_height)
     if viewport_height <= 0:
-        return False, ["Не удалось определить высоту viewport для автоскролла."]
+        return False, ["Не удалось определить высоту viewport для автоскролла."], coverage
+
+    started = time.monotonic()
+    step = max(1, int(viewport_height * 0.9))
+    initial_height = as_int(page.evaluate(
+        "Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)"
+    ))
+    screens_total = max(1, (initial_height + step - 1) // step)
+    cap = options.max_scroll_screens if options.max_scroll_screens > 0 else None
     reached_end = False
-    for screen in range(max(1, options.max_scroll_screens)):
-        target = int(viewport_height * 0.85 * (screen + 1))
+    reason = "complete"
+    screens_scrolled = 0
+    screen = 0
+
+    while screen < screens_total:
+        if cap is not None and screen >= cap:
+            reason = "screen-limit"
+            break
+        if (time.monotonic() - started) * 1000 >= options.scroll_time_limit_ms:
+            reason = "time-limit"
+            break
+        target = min(initial_height, step * (screen + 1))
         page.evaluate("(y) => window.scrollTo(0, y)", target)
         page.wait_for_timeout(max(50, options.scroll_pause_ms))
+        screens_scrolled = screen + 1
         current_height = as_int(page.evaluate(
             "Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)"
         ))
+        if current_height > initial_height:
+            initial_height = current_height
+            screens_total = max(screens_total, (initial_height + step - 1) // step)
         if target >= current_height - viewport_height:
             reached_end = True
             break
-    if not reached_end:
+        screen += 1
+
+    if reached_end:
+        coverage = {
+            "screens_scrolled": screens_scrolled,
+            "screens_total": screens_total,
+            "complete": True,
+            "reason": "complete",
+        }
+    else:
+        coverage = {
+            "screens_scrolled": screens_scrolled,
+            "screens_total": screens_total,
+            "complete": False,
+            "reason": reason,
+        }
+        reason_label = {
+            "screen-limit": "достигнут лимит экранов",
+            "time-limit": "истёк лимит времени",
+        }.get(reason, reason)
         warnings.append(
-            f"Автоскролл остановлен на {options.max_scroll_screens} экранах; "
-            "часть контента ниже могла не загрузиться."
+            f"Проскроллено {screens_scrolled} из {screens_total} экранов "
+            f"({reason_label}); часть контента ниже могла не загрузиться."
         )
+
+    _probe_pinned(page)
+    _wait_for_images(page)
     page.evaluate("window.scrollTo(0, 0)")
     page.wait_for_timeout(300)
-    return True, warnings
+    return True, warnings, coverage
 
 
 def _attach_network_listeners(page: Any) -> tuple[NetworkCapture, dict[str, Any]]:
@@ -288,13 +415,22 @@ def _capture_impl(options: CaptureOptions) -> dict[str, Any]:
             if options.wait_ms > 0:
                 page.wait_for_timeout(options.wait_ms)
 
-            scrolled, scroll_warnings = _auto_scroll(page, options)
+            scrolled, scroll_warnings, scroll_coverage = _auto_scroll(page, options)
             warnings.extend(scroll_warnings)
 
             if options.wait_ms > 0:
                 page.wait_for_timeout(min(1500, max(300, options.wait_ms // 2)))
 
             html = page.content()
+            image_health = _image_health(page)
+            if image_health.get("meaningful", 0) > 0:
+                load_ratio = image_health.get("loaded", 0) / image_health["meaningful"]
+                if load_ratio < 0.95:
+                    warnings.append(
+                        f"Загружено {image_health.get('loaded', 0)} из {image_health['meaningful']} "
+                        f"не-декоративных изображений ({load_ratio:.0%})."
+                    )
+
             extractor_js = EXTRACTOR_PATH.read_text(encoding="utf-8")
             try:
                 extracted = page.evaluate(
@@ -309,6 +445,7 @@ def _capture_impl(options: CaptureOptions) -> dict[str, Any]:
             if extracted.get("error"):
                 raise SnapshotError(f"Ошибка извлечения DOM: {extracted['error']}")
             extracted.setdefault("stats", {})["scrolled"] = scrolled
+            extracted["stats"]["scroll"] = scroll_coverage
 
             if response is not None and response.status >= 400:
                 warnings.append(f"Сервер вернул HTTP {response.status}.")
@@ -330,6 +467,8 @@ def _capture_impl(options: CaptureOptions) -> dict[str, Any]:
                     "failed": network.failed,
                     "truncated": network.truncated,
                 },
+                "scroll": scroll_coverage,
+                "image_health": image_health,
                 "warnings": warnings,
                 "console_errors": listener_info["console_errors"],
                 "page_errors": listener_info["page_errors"],

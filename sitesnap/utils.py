@@ -6,8 +6,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
-VERSION = "1.0.0"
-SCHEMA_VERSION = "1.0"
+VERSION = "1.1.0"
+SCHEMA_VERSION = "1.1"
 
 
 def clean_text(value: object, limit: int | None = None) -> str:
@@ -15,7 +15,7 @@ def clean_text(value: object, limit: int | None = None) -> str:
     if value is None:
         return ""
     text = str(value)
-    text = text.replace("\x00", " ")
+    text = text.replace("\x00", " ").replace("\u00a0", " ")
     text = re.sub(r"[\u200b-\u200f\u202a-\u202e\ufeff]", "", text)
     text = re.sub(r"\s+", " ", text).strip()
     if limit is not None and len(text) > limit:
